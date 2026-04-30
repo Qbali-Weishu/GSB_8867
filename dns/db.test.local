@@ -1,0 +1,118 @@
+$TTL 3600
+@       IN      SOA     ns1.test.local. admin.test.local. (
+                        2026043001      ; Serial
+                        3600            ; Refresh
+                        1800            ; Retry
+                        604800          ; Expire
+                        86400           ; Minimum TTL
+)
+
+@       IN      NS      ns1.test.local.
+@       IN      NS      ns2.test.local.
+
+@       IN      A       127.0.0.1
+@       IN      MX      10 mail.test.local.
+
+ns1     IN      A       127.0.0.1
+ns2     IN      A       127.0.0.2
+
+www     IN      A       192.168.1.10
+www     IN      A       192.168.1.11
+
+mail    IN      A       192.168.1.20
+smtp    IN      CNAME   mail.test.local.
+imap    IN      CNAME   mail.test.local.
+
+api     IN      A       192.168.1.30
+api-v1  IN      CNAME   api.test.local.
+api-v2  IN      CNAME   api.test.local.
+
+dev     IN      A       192.168.1.40
+staging IN      A       192.168.1.41
+test    IN      A       192.168.1.42
+prod    IN      A       192.168.1.43
+
+admin   IN      A       192.168.1.50
+panel   IN      CNAME   admin.test.local.
+dashboard IN    CNAME   admin.test.local.
+
+blog    IN      A       192.168.1.60
+shop    IN      A       192.168.1.61
+store   IN      CNAME   shop.test.local.
+
+db      IN      A       192.168.1.70
+db-master IN    CNAME   db.test.local.
+db-slave  IN    A       192.168.1.71
+
+cache   IN      A       192.168.1.80
+redis   IN      CNAME   cache.test.local.
+memcached IN    A       192.168.1.81
+
+monitor IN      A       192.168.1.90
+prometheus IN   CNAME   monitor.test.local.
+grafana IN      A       192.168.1.91
+
+cdn     IN      A       192.168.1.100
+static  IN      CNAME   cdn.test.local.
+assets  IN      CNAME   cdn.test.local.
+
+backup  IN      A       192.168.1.110
+git     IN      A       192.168.1.120
+ci      IN      CNAME   git.test.local.
+jenkins IN      A       192.168.1.121
+
+auth    IN      A       192.168.1.130
+ldap    IN      CNAME   auth.test.local.
+oauth   IN      CNAME   auth.test.local.
+
+files   IN      A       192.168.1.140
+upload  IN      CNAME   files.test.local.
+download IN     CNAME   files.test.local.
+
+vpn     IN      A       192.168.1.150
+proxy   IN      A       192.168.1.151
+fw      IN      A       192.168.1.152
+
+internal IN     A       192.168.1.160
+private IN      CNAME   internal.test.local.
+intranet IN     CNAME   internal.test.local.
+
+app1    IN      A       192.168.1.200
+app2    IN      A       192.168.1.201
+app3    IN      A       192.168.1.202
+
+web1    IN      A       192.168.1.210
+web2    IN      A       192.168.1.211
+web3    IN      A       192.168.1.212
+
+lb1     IN      A       192.168.1.220
+lb2     IN      A       192.168.1.221
+ha      IN      CNAME   lb1.test.local.
+
+elastic IN      A       192.168.1.230
+es      IN      CNAME   elastic.test.local.
+kibana  IN      A       192.168.1.231
+
+kafka   IN      A       192.168.1.240
+rabbit  IN      A       192.168.1.241
+mq      IN      CNAME   rabbit.test.local.
+
+nexus   IN      A       192.168.1.250
+registry IN     CNAME   nexus.test.local.
+artifactory IN  CNAME   nexus.test.local.
+
+docs    IN      A       192.168.1.260
+wiki    IN      CNAME   docs.test.local.
+kb      IN      CNAME   docs.test.local.
+
+status  IN      A       192.168.1.270
+health  IN      CNAME   status.test.local.
+metrics IN      CNAME   status.test.local.
+
+partner IN      A       192.168.1.280
+vendor  IN      CNAME   partner.test.local.
+supplier IN     CNAME   partner.test.local.
+
+customer IN     A       192.168.1.290
+client  IN      CNAME   customer.test.local.
+user    IN      CNAME   customer.test.local.
