@@ -3,9 +3,9 @@ import socket
 import struct
 import threading
 from dnslib import DNSRecord, DNSHeader, RR, QTYPE, A, CNAME, SOA, NS, MX, TXT, AAAA
-from dnslib import DNSQuestion, dns
+from dnslib import DNSQuestion, dns, QTYPE as QT
 import sys
-import time
+import traceback
 
 
 class ZoneRecord:
@@ -183,38 +183,159 @@ class DNSServer:
         self.address = address
         self.running = False
         self.udp_socket = None
+        self.tcp_socket = None
+        self.print_lock = threading.Lock()
+    
+    def _print(self, message: str):
+        with self.print_lock:
+            print(message)
     
     def start(self):
-        print(f"[*] 启动DNS服务器 on {self.address}:{self.port}")
-        print(f"[*] 测试区域: {self.zone.domain}")
-        print(f"[!] 注意: 此服务器故意开放AXFR区域传输，用于测试目的!")
-        print(f"[*] 按 Ctrl+C 停止服务器\n")
+        self._print(f"[*] 启动DNS服务器 on {self.address}:{self.port} (UDP + TCP)")
+        self._print(f"[*] 测试区域: {self.zone.domain}")
+        self._print(f"[!] 注意: 此服务器故意开放AXFR区域传输，用于测试目的!")
+        self._print(f"[*] 按 Ctrl+C 停止服务器\n")
         
         self.udp_socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.udp_socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         self.udp_socket.bind((self.address, self.port))
         
+        self.tcp_socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self.tcp_socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self.tcp_socket.bind((self.address, self.port))
+        self.tcp_socket.listen(5)
+        
         self.running = True
         
+        udp_thread = threading.Thread(target=self._udp_listener, daemon=True)
+        tcp_thread = threading.Thread(target=self._tcp_listener, daemon=True)
+        
+        udp_thread.start()
+        tcp_thread.start()
+        
+        try:
+            while self.running:
+                import time
+                time.sleep(0.5)
+        except KeyboardInterrupt:
+            self._print("\n[*] 正在停止DNS服务器...")
+            self.running = False
+        
+        if self.udp_socket:
+            self.udp_socket.close()
+        if self.tcp_socket:
+            self.tcp_socket.close()
+        
+        self._print("[*] DNS服务器已停止")
+    
+    def _udp_listener(self):
+        self._print("[*] UDP监听器已启动")
         while self.running:
             try:
                 self.udp_socket.settimeout(1.0)
                 try:
                     data, addr = self.udp_socket.recvfrom(512)
-                    threading.Thread(target=self.handle_request, args=(data, addr)).start()
+                    threading.Thread(target=self._handle_udp_request, args=(data, addr), daemon=True).start()
                 except socket.timeout:
                     continue
-            except KeyboardInterrupt:
-                print("\n[*] 正在停止DNS服务器...")
-                self.running = False
-                break
-        
-        if self.udp_socket:
-            self.udp_socket.close()
-        
-        print("[*] DNS服务器已停止")
+            except Exception as e:
+                if self.running:
+                    self._print(f"[!] UDP监听器错误: {type(e).__name__}: {e}")
+                    traceback.print_exc()
     
-    def handle_request(self, data, addr):
+    def _tcp_listener(self):
+        self._print("[*] TCP监听器已启动 (用于AXFR)")
+        while self.running:
+            try:
+                self.tcp_socket.settimeout(1.0)
+                try:
+                    conn, addr = self.tcp_socket.accept()
+                    threading.Thread(target=self._handle_tcp_connection, args=(conn, addr), daemon=True).start()
+                except socket.timeout:
+                    continue
+            except Exception as e:
+                if self.running:
+                    self._print(f"[!] TCP监听器错误: {type(e).__name__}: {e}")
+                    traceback.print_exc()
+    
+    def _build_rr(self, record: ZoneRecord, domain: str):
+        name_str = record.name
+        if name_str == '@':
+            name_str = domain
+        else:
+            name_str = f"{name_str}.{domain}"
+        
+        if not name_str.endswith('.'):
+            name_str += '.'
+        
+        if record.rtype == 'A':
+            return RR(
+                rname=dns.DNSLabel(name_str),
+                rtype=QT.A,
+                rclass=1,
+                ttl=record.ttl,
+                rdata=A(record.rdata)
+            )
+        elif record.rtype == 'CNAME':
+            cname_target = record.rdata
+            if not cname_target.endswith('.'):
+                cname_target += '.'
+            return RR(
+                rname=dns.DNSLabel(name_str),
+                rtype=QT.CNAME,
+                rclass=1,
+                ttl=record.ttl,
+                rdata=CNAME(cname_target)
+            )
+        elif record.rtype == 'NS':
+            ns_target = record.rdata
+            if not ns_target.endswith('.'):
+                ns_target += '.'
+            return RR(
+                rname=dns.DNSLabel(name_str),
+                rtype=QT.NS,
+                rclass=1,
+                ttl=record.ttl,
+                rdata=NS(ns_target)
+            )
+        elif record.rtype == 'MX':
+            parts = record.rdata.split()
+            preference = int(parts[0])
+            exchange = parts[1]
+            if not exchange.endswith('.'):
+                exchange += '.'
+            return RR(
+                rname=dns.DNSLabel(name_str),
+                rtype=QT.MX,
+                rclass=1,
+                ttl=record.ttl,
+                rdata=MX(exchange, preference)
+            )
+        elif record.rtype == 'SOA':
+            soa_parts = record.rdata.split()
+            mname = soa_parts[0]
+            rname = soa_parts[1]
+            serial = int(soa_parts[2])
+            refresh = int(soa_parts[3])
+            retry = int(soa_parts[4])
+            expire = int(soa_parts[5])
+            minimum = int(soa_parts[6])
+            
+            if not mname.endswith('.'):
+                mname += '.'
+            if not rname.endswith('.'):
+                rname += '.'
+            
+            return RR(
+                rname=dns.DNSLabel(name_str),
+                rtype=QT.SOA,
+                rclass=1,
+                ttl=record.ttl,
+                rdata=SOA(mname, rname, serial, refresh, retry, expire, minimum)
+            )
+        return None
+    
+    def _handle_udp_request(self, data, addr):
         try:
             request = DNSRecord.parse(data)
             qname = request.q.qname
@@ -223,114 +344,162 @@ class DNSServer:
             client_ip, client_port = addr
             qname_str = str(qname)
             
-            print(f"[DNS] {client_ip}:{client_port} -> {qtype} {qname_str}")
+            self._print(f"[UDP] {client_ip}:{client_port} -> {qtype} {qname_str}")
             
             if qtype == 'AXFR':
-                self.handle_axfr(request, addr)
+                self._print(f"    [!] AXFR请求通过UDP收到，AXFR应使用TCP，返回响应但推荐使用TCP")
+                response = self._build_axfr_response_single(request)
+                if response:
+                    response_data = response.pack()
+                    if len(response_data) <= 512:
+                        self.udp_socket.sendto(response_data, addr)
+                    else:
+                        response = DNSRecord(
+                            DNSHeader(id=request.header.id, qr=1, aa=1, tc=1, rcode=0),
+                            q=request.q
+                        )
+                        self.udp_socket.sendto(response.pack(), addr)
+                        self._print(f"    [!] 响应超过512字节，设置TC截断位，客户端应使用TCP重试")
                 return
             
-            response = DNSRecord(
-                DNSHeader(id=request.header.id, qr=1, aa=1, ra=1),
-                q=request.q
-            )
-            
-            records = self.zone.query(qname_str, qtype)
-            
-            if not records and qtype != 'ANY':
-                records = self.zone.query(qname_str, 'CNAME')
-            
-            for record in records:
-                if record.rtype == 'A':
-                    response.add_answer(RR(
-                        rname=qname,
-                        rtype=QTYPE.A,
-                        rclass=1,
-                        ttl=record.ttl,
-                        rdata=A(record.rdata)
-                    ))
-                elif record.rtype == 'CNAME':
-                    cname_target = record.rdata
-                    if not cname_target.endswith('.'):
-                        cname_target += '.'
-                    response.add_answer(RR(
-                        rname=qname,
-                        rtype=QTYPE.CNAME,
-                        rclass=1,
-                        ttl=record.ttl,
-                        rdata=CNAME(cname_target)
-                    ))
-                elif record.rtype == 'NS':
-                    ns_target = record.rdata
-                    if not ns_target.endswith('.'):
-                        ns_target += '.'
-                    response.add_answer(RR(
-                        rname=qname,
-                        rtype=QTYPE.NS,
-                        rclass=1,
-                        ttl=record.ttl,
-                        rdata=NS(ns_target)
-                    ))
-                elif record.rtype == 'MX':
-                    parts = record.rdata.split()
-                    preference = int(parts[0])
-                    exchange = parts[1]
-                    if not exchange.endswith('.'):
-                        exchange += '.'
-                    response.add_answer(RR(
-                        rname=qname,
-                        rtype=QTYPE.MX,
-                        rclass=1,
-                        ttl=record.ttl,
-                        rdata=MX(exchange, preference)
-                    ))
-                elif record.rtype == 'SOA':
-                    soa_parts = record.rdata.split()
-                    mname = soa_parts[0]
-                    rname = soa_parts[1]
-                    serial = int(soa_parts[2])
-                    refresh = int(soa_parts[3])
-                    retry = int(soa_parts[4])
-                    expire = int(soa_parts[5])
-                    minimum = int(soa_parts[6])
-                    
-                    if not mname.endswith('.'):
-                        mname += '.'
-                    if not rname.endswith('.'):
-                        rname += '.'
-                    
-                    response.add_answer(RR(
-                        rname=qname,
-                        rtype=QTYPE.SOA,
-                        rclass=1,
-                        ttl=record.ttl,
-                        rdata=SOA(mname, rname, serial, refresh, retry, expire, minimum)
-                    ))
-            
+            response = self._build_standard_response(request, qname_str, qtype)
             self.udp_socket.sendto(response.pack(), addr)
             
         except Exception as e:
-            print(f"[ERROR] 处理请求时出错: {e}")
+            self._print(f"[ERROR] UDP处理请求时出错: {type(e).__name__}: {e}")
+            traceback.print_exc()
     
-    def handle_axfr(self, request, addr):
+    def _handle_tcp_connection(self, conn, addr):
+        client_ip, client_port = addr
+        conn.settimeout(30.0)
+        
+        try:
+            length_data = b''
+            while len(length_data) < 2:
+                chunk = conn.recv(2 - len(length_data))
+                if not chunk:
+                    conn.close()
+                    return
+                length_data += chunk
+            
+            length = struct.unpack('>H', length_data)[0]
+            
+            data = b''
+            while len(data) < length:
+                chunk = conn.recv(length - len(data))
+                if not chunk:
+                    conn.close()
+                    return
+                data += chunk
+            
+            request = DNSRecord.parse(data)
+            qname = request.q.qname
+            qtype = QTYPE[request.q.qtype]
+            qname_str = str(qname)
+            
+            self._print(f"[TCP] {client_ip}:{client_port} -> {qtype} {qname_str}")
+            
+            if qtype == 'AXFR':
+                self._handle_tcp_axfr(conn, request, addr)
+                return
+            
+            response = self._build_standard_response(request, qname_str, qtype)
+            response_data = response.pack()
+            tcp_response = struct.pack('>H', len(response_data)) + response_data
+            conn.sendall(tcp_response)
+            
+        except socket.timeout:
+            self._print(f"[!] TCP连接超时: {client_ip}:{client_port}")
+        except Exception as e:
+            self._print(f"[ERROR] TCP处理连接时出错: {type(e).__name__}: {e}")
+            traceback.print_exc()
+        finally:
+            conn.close()
+    
+    def _build_standard_response(self, request, qname_str, qtype):
+        response = DNSRecord(
+            DNSHeader(id=request.header.id, qr=1, aa=1, ra=1),
+            q=request.q
+        )
+        
+        records = self.zone.query(qname_str, qtype)
+        
+        if not records and qtype != 'ANY' and qtype != 'CNAME':
+            records = self.zone.query(qname_str, 'CNAME')
+        
+        for record in records:
+            rr = self._build_rr(record, self.zone.domain)
+            if rr:
+                response.add_answer(rr)
+        
+        return response
+    
+    def _build_axfr_response_single(self, request):
+        qname = str(request.q.qname)
+        domain = self.zone.domain
+        
+        if not (qname == domain + '.' or qname == domain):
+            self._print(f"    [-] AXFR拒绝: 区域不存在")
+            return DNSRecord(
+                DNSHeader(id=request.header.id, qr=1, aa=1, rcode=3),
+                q=request.q
+            )
+        
+        response = DNSRecord(
+            DNSHeader(id=request.header.id, qr=1, aa=1),
+            q=request.q
+        )
+        
+        all_records = self.zone.get_all_records()
+        
+        soa_record = None
+        for record in all_records:
+            if record.rtype == 'SOA' and record.name == '@':
+                soa_record = record
+                break
+        
+        if soa_record:
+            rr = self._build_rr(soa_record, domain)
+            if rr:
+                response.add_answer(rr)
+        
+        for record in all_records:
+            if record.rtype == 'SOA':
+                continue
+            rr = self._build_rr(record, domain)
+            if rr:
+                response.add_answer(rr)
+        
+        if soa_record:
+            rr = self._build_rr(soa_record, domain)
+            if rr:
+                response.add_answer(rr)
+        
+        return response
+    
+    def _handle_tcp_axfr(self, conn, request, addr):
         client_ip, client_port = addr
         qname = str(request.q.qname)
         
-        print(f"[!] AXFR请求来自 {client_ip}:{client_port} -> {qname}")
+        self._print(f"[!] AXFR请求(TCP)来自 {client_ip}:{client_port} -> {qname}")
         
         domain = self.zone.domain
         if not (qname == domain + '.' or qname == domain):
-            print(f"[-] AXFR拒绝: 区域不存在")
+            self._print(f"    [-] AXFR拒绝: 区域不存在")
             response = DNSRecord(
                 DNSHeader(id=request.header.id, qr=1, aa=1, rcode=3),
                 q=request.q
             )
-            self.udp_socket.sendto(response.pack(), addr)
+            response_data = response.pack()
+            tcp_response = struct.pack('>H', len(response_data)) + response_data
+            conn.sendall(tcp_response)
             return
         
-        print(f"[+] AXFR允许: 正在传输区域 {domain}")
+        self._print(f"    [+] AXFR允许: 正在传输区域 {domain}")
+        
+        all_records = self.zone.get_all_records()
         
         axfr_records = []
-        all_records = self.zone.get_all_records()
         
         soa_record = None
         for record in all_records:
@@ -349,6 +518,8 @@ class DNSServer:
         if soa_record:
             axfr_records.append(soa_record)
         
+        total_records = 0
+        
         for record in axfr_records:
             try:
                 response = DNSRecord(
@@ -356,92 +527,23 @@ class DNSServer:
                     q=request.q
                 )
                 
-                name_str = record.name
-                if name_str == '@':
-                    name_str = domain
-                else:
-                    name_str = f"{name_str}.{domain}"
+                rr = self._build_rr(record, domain)
+                if rr:
+                    response.add_answer(rr)
                 
-                if not name_str.endswith('.'):
-                    name_str += '.'
+                response_data = response.pack()
                 
-                if record.rtype == 'SOA':
-                    soa_parts = record.rdata.split()
-                    mname = soa_parts[0]
-                    rname = soa_parts[1]
-                    serial = int(soa_parts[2])
-                    refresh = int(soa_parts[3])
-                    retry = int(soa_parts[4])
-                    expire = int(soa_parts[5])
-                    minimum = int(soa_parts[6])
-                    
-                    if not mname.endswith('.'):
-                        mname += '.'
-                    if not rname.endswith('.'):
-                        rname += '.'
-                    
-                    response.add_answer(RR(
-                        rname=dns.DNSLabel(name_str),
-                        rtype=QTYPE.SOA,
-                        rclass=1,
-                        ttl=record.ttl,
-                        rdata=SOA(mname, rname, serial, refresh, retry, expire, minimum)
-                    ))
+                tcp_packet = struct.pack('>H', len(response_data)) + response_data
                 
-                elif record.rtype == 'A':
-                    response.add_answer(RR(
-                        rname=dns.DNSLabel(name_str),
-                        rtype=QTYPE.A,
-                        rclass=1,
-                        ttl=record.ttl,
-                        rdata=A(record.rdata)
-                    ))
-                
-                elif record.rtype == 'CNAME':
-                    cname_target = record.rdata
-                    if not cname_target.endswith('.'):
-                        cname_target += '.'
-                    response.add_answer(RR(
-                        rname=dns.DNSLabel(name_str),
-                        rtype=QTYPE.CNAME,
-                        rclass=1,
-                        ttl=record.ttl,
-                        rdata=CNAME(cname_target)
-                    ))
-                
-                elif record.rtype == 'NS':
-                    ns_target = record.rdata
-                    if not ns_target.endswith('.'):
-                        ns_target += '.'
-                    response.add_answer(RR(
-                        rname=dns.DNSLabel(name_str),
-                        rtype=QTYPE.NS,
-                        rclass=1,
-                        ttl=record.ttl,
-                        rdata=NS(ns_target)
-                    ))
-                
-                elif record.rtype == 'MX':
-                    parts = record.rdata.split()
-                    preference = int(parts[0])
-                    exchange = parts[1]
-                    if not exchange.endswith('.'):
-                        exchange += '.'
-                    response.add_answer(RR(
-                        rname=dns.DNSLabel(name_str),
-                        rtype=QTYPE.MX,
-                        rclass=1,
-                        ttl=record.ttl,
-                        rdata=MX(exchange, preference)
-                    ))
-                
-                self.udp_socket.sendto(response.pack(), addr)
-                time.sleep(0.01)
+                conn.sendall(tcp_packet)
+                total_records += 1
                 
             except Exception as e:
-                print(f"[ERROR] AXFR传输错误: {e}")
+                self._print(f"    [ERROR] AXFR发送记录时出错: {type(e).__name__}: {e}")
+                traceback.print_exc()
+                break
         
-        print(f"[+] AXFR传输完成: 共 {len(axfr_records)} 条记录")
+        self._print(f"    [+] AXFR传输完成: 共 {total_records} 条记录")
 
 
 def main():
